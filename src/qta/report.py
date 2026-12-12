@@ -33,8 +33,9 @@ def build(state):
         "records": int(stats.get("accepted", 0)),
         "pools": len(index["keys"]),
         "requests": int(stats.get("requests", 0)),
-        "served": int(stats.get("requests", 0)),
+        "served": int(stats.get("served", 0)),
         "store_hits": int(store["hits"]),
+        "store_misses": int(store["misses"]),
         "busiest_pools": _busiest(index),
         "version": "1",
     }

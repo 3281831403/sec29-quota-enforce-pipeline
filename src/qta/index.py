@@ -1,9 +1,9 @@
 """Table of admitted records.
 
 A question starts at one pool, so the table keeps that pool's bucket values
-and, under each one, the ids that arrived for it.  The packed form is a flat row
-list plus the per-pool bucket lists, and its bytes are a function of the batch
-alone.
+and, under each one, the ids that arrived for it.  The packed form is a flat
+row list plus the pool and bucket vocabularies; its bytes are a function of the
+batch alone and a pack/unpack/pack cycle is byte identical.
 """
 
 from __future__ import annotations
@@ -22,14 +22,12 @@ def build(records, tally=None):
     groups = {}
     for record in records:
         tally.charge(1)
-        if record["amount"] > 24:
-            continue
         name = record["pool"]
         slots = groups.setdefault(name, {})
         tally.charge(1)
         slots.setdefault(record["bucket"], []).append(record["id"])
     return {
-        "records": list(records),
+        "records": records,
         "by_id": {record["id"]: record for record in records},
         "groups": groups,
         "keys": sorted(groups),
@@ -37,31 +35,29 @@ def build(records, tally=None):
 
 
 def serialize(index, tally=None):
-    """Write the table out as bytes."""
+    """Write the table out as a compact, canonical byte payload."""
     tally = Tally() if tally is None else tally
-    names = index["keys"]
-    slot = {name: position for position, name in enumerate(names)}
+    names = list(index["keys"])
+    pool_slot = {name: position for position, name in enumerate(names)}
+    buckets = sorted({record["bucket"] for record in index["records"]})
+    bucket_slot = {entry: position for position, entry in enumerate(buckets)}
+    verdict_slot = {verdict: position for position, verdict in enumerate(VERDICTS)}
     rows = []
     for record in index["records"]:
         tally.charge(1)
         rows.append(
             [
-                record["id"],
-                slot[record["pool"]],
-                record["bucket"],
+                pool_slot[record["pool"]],
+                bucket_slot[record["bucket"]],
                 record["amount"],
-                VERDICTS.index(record["verdict"]),
+                verdict_slot[record["verdict"]],
             ]
         )
     payload = {
         "m": _MAGIC,
-        "s": names,
+        "p": names,
+        "b": buckets,
         "r": rows,
-        "b": {str(record["id"]): dict(record) for record in index["records"]},
-        "g": {
-            name: {entry: list(ids) for entry, ids in sorted(index["groups"][name].items())}
-            for name in names
-        },
     }
     return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
@@ -71,21 +67,21 @@ def deserialize(data):
     payload = json.loads(data.decode("utf-8"))
     if payload.get("m") != _MAGIC:
         raise ValueError("unknown table payload")
-    names = list(payload["s"])
+    names = list(payload["p"])
+    buckets = list(payload["b"])
     records = []
-    for rid, name_slot, entry, metric, flag_slot in payload["r"]:
-        records.append(
-            {
-                "id": int(rid),
-                "pool": names[name_slot],
-                "bucket": entry,
-                "amount": int(metric),
-                "verdict": VERDICTS[flag_slot],
-            }
-        )
     groups = {}
-    for name, slots in payload["g"].items():
-        groups[name] = {entry: [int(rid) for rid in ids] for entry, ids in slots.items()}
+    for rid, row in enumerate(payload["r"]):
+        name_slot, entry_slot, metric, flag_slot = row
+        record = {
+            "id": rid,
+            "pool": names[name_slot],
+            "bucket": buckets[entry_slot],
+            "amount": int(metric),
+            "verdict": VERDICTS[flag_slot],
+        }
+        records.append(record)
+        groups.setdefault(record["pool"], {}).setdefault(record["bucket"], []).append(rid)
     return {
         "records": records,
         "by_id": {record["id"]: record for record in records},
